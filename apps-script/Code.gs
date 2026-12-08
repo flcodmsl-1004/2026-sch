@@ -69,6 +69,30 @@ const TINTS = {
 };
 const RENAMED ={ '디스픽토': '디스픽트' }; // 잘못 적힌 구매처2 이름 고치기
 const RATE_HEAD = ['구매처2', '적용 시작 정산월', '리셀업체 비율', '매쓰홀릭 비율', '메모'];
+// 배분비율 탭의 학교별 예외 칸 (학교명이 있는 줄은 그 학교에만, 적용 끝 정산월까지 적용)
+const RATE_SCHOOL_HEAD = ['학교명', '적용 끝 정산월'];
+// 처음 한 번 배분비율 탭에 넣는 학교별 예외: 테크빌이지만 2027-01 정산까지 이전 비율 유지
+const SCHOOL_RATE_SEED = [
+  ['테크빌', '2026-11', 134400 / 514000, '이전 비율 유지 (리셀 134,400원 / 514,000원). 2027-02 정산부터 30%', '이리모현초등학교', '2027-01'],
+  ['테크빌', '2026-11', 110400 / 264000, '이전 비율 유지 (리셀 110,400원 / 264,000원). 2027-02 정산부터 30%', '만경초등학교', '2027-01'],
+];
+// 한 번만 고치는 입력 오타 (학교명·정산월·판매금액이 모두 맞는 행만)
+const DATA_FIXES = [
+  { key: 'FIX_SINGOK_202512', school: '서울신곡초등학교', from: '2025-12', amt: 260700, to: '2026-12' },
+];
+
+// 머리글 이름을 직접 바꿔도 알아보도록: 띄어쓰기·줄바꿈은 무시하고, 바꾼 이름은 원래 이름으로 읽습니다
+const HEAD_ALIASES = { '구매날짜': '주문일', '계정/구독등록': '계정등록' };
+let CANON_ = null;
+function normHead_(h) { return String(h).replace(/\s+/g, ''); }
+function canonHead_(h) {
+  if (!CANON_) {
+    CANON_ = {};
+    RAW_LAYOUT.concat(RATE_HEAD, RATE_SCHOOL_HEAD, INQUIRY_HEAD).forEach(n => { CANON_[normHead_(n)] = n; });
+    Object.keys(HEAD_ALIASES).forEach(a => { CANON_[normHead_(a)] = HEAD_ALIASES[a]; });
+  }
+  return CANON_[normHead_(h)] || String(h).trim();
+}
 
 // ---- 웹앱 ----
 
@@ -103,7 +127,7 @@ function readTab_(ss, name, required) {
   const tz = ss.getSpreadsheetTimeZone();
   const values = sheet.getDataRange().getValues();
   if (values.length < 2) return [];
-  const head = values[0].map(h => String(h).trim());
+  const head = values[0].map(canonHead_);
   return values.slice(1).map((row, i) => {
     const o = { __row: i + 2, __tab: name };
     head.forEach((h, j) => {
@@ -154,7 +178,7 @@ function refreshAll() {
 
 function writeAuto_(sheet, raw, derived) {
   if (!raw.length) return;
-  const head = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
+  const head = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(canonHead_);
   const put = (name, values) => {
     const c = head.indexOf(name);
     if (c >= 0) sheet.getRange(2, c + 1, values.length, 1).setValues(values.map(v => [v]));
@@ -190,7 +214,7 @@ function writeReport_(ss, rep) {
 // 열 순서를 RAW_LAYOUT으로 바꿉니다. 모르는 열은 맨 오른쪽에 남기고 DROPPED_HEAD만 지웁니다 (시트 없이 시험할 수 있는 순수 함수)
 function rearrange_(values, layout, dropped, merged) {
   merged = merged || {};
-  const head = values[0].map(h => String(h).trim());
+  const head = values[0].map(canonHead_);
   const gone = dropped.concat(Object.keys(merged));
   const extra = head.filter(h => h && layout.indexOf(h) < 0 && gone.indexOf(h) < 0);
   const out = layout.concat(extra);
@@ -203,7 +227,7 @@ function rearrange_(values, layout, dropped, merged) {
 
 function arrangeRaw_(ss, sheet) {
   const values = sheet.getDataRange().getValues();
-  const head = values[0].map(h => String(h).trim());
+  const head = values[0].map(canonHead_);
   if (RAW_LAYOUT.every((h, i) => head[i] === h) && !DROPPED_HEAD.concat(Object.keys(MERGED_HEAD)).some(h => head.indexOf(h) >= 0)) return false;
   // 바꾸기 전에 본인 드라이브에 백업 파일을 만듭니다 (공유되지 않음)
   const stamp = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd HH:mm');
@@ -212,7 +236,7 @@ function arrangeRaw_(ss, sheet) {
   backup.deleteSheet(backup.getSheets()[0]);
   // 열을 통째로 옮겨서 정렬·테두리·드롭다운 색 같은 서식이 열과 함께 따라가게 합니다
   ungroupColumns_(sheet);
-  const headNow = () => sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
+  const headNow = () => sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(canonHead_);
   const rows = Math.max(sheet.getLastRow() - 1, 1);
   // 1) 예전 이름 칸 → 새 이름 칸 (새 칸이 비어 있을 때만 값을 옮김), 예전 칸은 삭제
   Object.keys(MERGED_HEAD).forEach(from => {
@@ -306,7 +330,7 @@ function setupInquiry() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const raw = ss.getSheetByName(RAW_TAB);
   if (!raw) throw new Error('"' + RAW_TAB + '" 탭을 찾을 수 없습니다.');
-  const rh = raw.getRange(1, 1, 1, raw.getLastColumn()).getValues()[0].map(h => String(h).trim());
+  const rh = raw.getRange(1, 1, 1, raw.getLastColumn()).getValues()[0].map(canonHead_);
   if (rh.indexOf('학교명') < 0 || rh.indexOf('상태') < 0) throw new Error(RAW_TAB + ' 탭에 학교명·상태 머리글이 없습니다.');
   const rawSchool = columnLetter_(rh.indexOf('학교명') + 1), rawStatus = columnLetter_(rh.indexOf('상태') + 1);
 
@@ -316,7 +340,7 @@ function setupInquiry() {
     sheet = createInquiry_(ss, raw);
     msg = '"' + INQUIRY_TAB + '" 탭을 만들었습니다.';
   } else {
-    const head = () => sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
+    const head = () => sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(canonHead_);
     const missing = INQUIRY_HEAD.filter(h => head().indexOf(h) < 0);
     if (missing.length) throw new Error(INQUIRY_TAB + ' 탭에 없는 머리글: ' + missing.join(', '));
     INQUIRY_HEAD.forEach((name, i) => {
@@ -362,7 +386,7 @@ function createInquiry_(ss, raw) {
 
 // 구매여부 수식·회색 배경·수정 잠금, 학교명 강조 규칙 (현재 열 위치 기준, 다시 실행해도 됨)
 function applyInquiryAuto_(sheet, rawSchool, rawStatus) {
-  const head = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
+  const head = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(canonHead_);
   const col = h => head.indexOf(h) + 1;
   const L = h => columnLetter_(col(h));
   const rows = sheet.getMaxRows();
@@ -434,7 +458,7 @@ function setupRaw() {
     [rates, sheet].forEach(s => s.createTextFinder(from).matchEntireCell(true).replaceAllWith(RENAMED[from]));
   });
   const backupUrl = arrangeRaw_(ss, sheet);
-  const head = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
+  const head = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(canonHead_);
   const missing = RAW_LAYOUT.filter(h => head.indexOf(h) < 0);
   if (missing.length) throw new Error(RAW_TAB + ' 탭에 없는 머리글: ' + missing.join(', '));
 
@@ -613,6 +637,37 @@ function setupRaw() {
   }
   props.setProperty('RATE_STYLED', '1');
 
+  // 배분비율 탭에 학교별 예외 칸(학교명·적용 끝 정산월)이 없으면 오른쪽에 만들고 예외 줄을 한 번 넣습니다
+  const rateHead = rates.getRange(1, 1, 1, Math.max(rates.getLastColumn(), 1)).getValues()[0].map(canonHead_);
+  if (rateHead.indexOf('학교명') < 0) {
+    const c0 = rateHead.filter(String).length + 1;
+    rates.getRange(1, c0, 1, 2).setValues([RATE_SCHOOL_HEAD]).setFontWeight('bold').setBackground('#E6F4FF');
+    rates.getRange(2, c0 + 1, 199, 1).setNumberFormat('@'); // 2027-01이 날짜로 바뀌지 않도록
+    rates.getRange(1, c0).setNote('학교명을 적으면 그 학교에만 적용되는 비율입니다 (적용 시작~적용 끝 정산월). 비워두면 업체 전체에 적용됩니다.');
+    rates.setColumnWidth(c0, 160);
+    const ix = h => RATE_HEAD.indexOf(h);
+    let at = rates.getRange(1, 1, rates.getMaxRows(), 1).getValues().reduce((n, r, i) => String(r[0]).trim() ? i + 1 : n, 0) + 1;
+    SCHOOL_RATE_SEED.forEach(s => {
+      rates.getRange(at, ix('구매처2') + 1).setValue(s[0]);
+      rates.getRange(at, ix('적용 시작 정산월') + 1).setNumberFormat('@').setValue(s[1]);
+      rates.getRange(at, ix('리셀업체 비율') + 1).setValue(s[2]);
+      rates.getRange(at, ix('메모') + 1).setValue(s[3]);
+      rates.getRange(at, c0, 1, 2).setValues([[s[4], s[5]]]);
+      at++;
+    });
+  }
+
+  // 한 번만 고치는 입력 오타
+  const rawVals = sheet.getRange(1, 1, sheet.getLastRow(), sheet.getLastColumn()).getValues();
+  DATA_FIXES.forEach(f => {
+    if (props.getProperty(f.key)) return;
+    const sc = col('학교명') - 1, mc = col('정산월') - 1, ac = col('판매금액') - 1;
+    rawVals.forEach((r, i) => {
+      if (i && schoolName_(r[sc]) === f.school && String(r[mc]).trim() === f.from && parseNum_(r[ac]) === f.amt) sheet.getRange(i + 1, mc + 1).setValue(f.to);
+    });
+    props.setProperty(f.key, '1');
+  });
+
   // 예전에 만든 연락처 탭은 비어 있을 때만 지웁니다 (내용이 있으면 그대로 둠)
   const oldContact = ss.getSheetByName(OLD_CONTACT_TAB);
   if (oldContact && oldContact.getLastRow() <= 1) ss.deleteSheet(oldContact);
@@ -719,17 +774,22 @@ function delayLabel_(orderYm, settleYm) {
 }
 
 function parseRates_(rows) {
-  return (rows || []).map(r => ({ vendor: str_(r['구매처2']), from: parseYm_(r['적용 시작 정산월']) || '0000-00', rate: parsePct_(r['리셀업체 비율']) }))
-    .filter(r => r.vendor && r.rate !== null);
+  return (rows || []).map(r => ({
+    vendor: str_(r['구매처2']), from: parseYm_(r['적용 시작 정산월']) || '0000-00', rate: parsePct_(r['리셀업체 비율']),
+    school: schoolName_(r['학교명']), to: parseYm_(r['적용 끝 정산월']) || '9999-99',
+  })).filter(r => r.vendor && r.rate !== null);
 }
 
-// 예외 비율 → 본사계좌·학교장터 0% → 배분비율 탭에서 기준월 이전에 시작한 가장 최근 비율
-function rateFor_(rates, ch1, ch2, ym, exception) {
+// 예외 비율 → 본사계좌·학교장터 0% → 배분비율 탭의 학교별 줄(기간 안) → 업체 줄 중 기준월 이전에 시작한 가장 최근 비율
+function rateFor_(rates, ch1, ch2, ym, exception, school) {
   if (exception !== null) return exception;
   if (!ch1) return null;
   if (ch1 !== '리셀업체') return 0;
   if (!ch2 || !ym) return null;
-  const found = rates.filter(r => r.vendor === ch2 && r.from <= ym).sort((a, b) => a.from < b.from ? -1 : a.from > b.from ? 1 : 0).pop();
+  const latest = list => list.sort((a, b) => a.from < b.from ? -1 : a.from > b.from ? 1 : 0).pop();
+  const own = school ? latest(rates.filter(r => r.school === school && r.vendor === ch2 && r.from <= ym && ym <= r.to)) : null;
+  if (own) return own.rate;
+  const found = latest(rates.filter(r => !r.school && r.vendor === ch2 && r.from <= ym));
   return found ? found.rate : null;
 }
 
@@ -778,7 +838,7 @@ function deriveRow_(raw, rates, lead) {
   const region = str_(raw['지역']);
   const ch1 = str_(raw['구매처1']), ch2 = str_(raw['구매처2']);
   const baseYm = settleYm || d.orderYm;
-  const rate = rateFor_(rates, ch1, ch2, baseYm, parsePct_(raw['예외 리셀비율']));
+  const rate = rateFor_(rates, ch1, ch2, baseYm, parsePct_(raw['예외 리셀비율']), school);
   const tv = rate === null || amt === null ? null : Math.round(amt * rate);
   const st = tv === null ? null : amt - tv;
   d.auto = [
