@@ -876,6 +876,7 @@ function deriveRow_(raw, rates, lead) {
   d.norm = {
     sol, school, region, amt, st, tv,
     channel: ch1 === '리셀업체' ? ch2 : ch1,
+    resell: ch1 === '리셀업체',
     month: +baseYm.slice(5, 7),
     week: settleYm ? settleWeek : 0, // 판매 현황·주차별 차트는 정산월·정산주차 기준
     orderYm: d.orderYm, orderWeek, settleYm, settleWeek,
@@ -1136,6 +1137,27 @@ function expiryList_(rows, noteRows) {
   });
 }
 
+// 리셀업체별 월별 표. 행: [업체('*' = 리셀업체 전체), 솔루션('all'|'M'|'G'), 월(0 = 연간 합계), 건수, 학교 수, 판매금액, 정산금액, 리셀배분액]
+// 월은 판매 현황과 같은 정산월 기준(없으면 주문월). 학교 수는 중복 없이 셉니다.
+function resellerData_(rows) {
+  const map = {};
+  rows.filter(r => r.resell).forEach(r => {
+    [r.channel, '*'].forEach(vendor => ['all', r.sol].forEach(sol => [r.month, 0].forEach(m => {
+      const key = vendor + '|' + sol + '|' + m;
+      if (!map[key]) map[key] = { v: [vendor, sol, m, 0, 0, 0, 0, 0], sch: {} };
+      const x = map[key];
+      x.v[3]++; x.v[5] += r.amt; x.v[6] += r.st; x.v[7] += r.tv;
+      x.sch[r.school + '|' + r.region] = true;
+    })));
+  });
+  return Object.keys(map).map(k => {
+    const x = map[k];
+    x.v[4] = Object.keys(x.sch).length;
+    [5, 6, 7].forEach(i => { x.v[i] = Math.round(x.v[i]); });
+    return x.v;
+  });
+}
+
 function finishAgg_(A, startKeys) {
   const round = v => Math.round(v);
   const roundRow = (x, from) => x.map((v, i) => i >= from ? round(v) : v);
@@ -1223,6 +1245,7 @@ function aggregate(derived, lead, noteRows) {
     },
     both,
     expiry: expiryList_(accepted, noteRows),
+    resellers: resellerData_(accepted),
     counts: { M: groups.M.tot.n, G: groups.G.tot.n },
     warnings: warnings.slice(0, 20),
     warningCount: warnings.length,
